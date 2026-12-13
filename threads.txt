@@ -1,0 +1,44 @@
+<details open style="background:#fff;border:1px solid #dfdfd4;padding:13px;border-radius:12px">
+<summary><b>回看线索</b>　<small>跨文献反复出现的词 · 只看个人评注与笔记</small></summary>
+<div id=ideas style="overflow:auto;max-height:84px;margin:9px 0"></div>
+<div class=bar><input id=idea placeholder="也可输入自己的词，多个词用空格分开"><button id=trace>回看</button><button id=gather class=solid>把选中材料收成新议题</button></div>
+<div id=traces style="max-height:235px;overflow:auto"></div></details>
+<!--JS-->
+const clues=lib.clues||[]
+$('ideas').innerHTML=clues.map((v,i)=>'<button style="margin:2px;font-size:12px" data-thread="'+i+'">'+e(v.term)+' · '+v.documents+' 份</button>').join('')
+$('ideas').onclick=ev=>{const v=clues[ev.target.dataset.thread];if(v){$('idea').value=v.term;trace()}}
+function trace(){
+ const terms=$('idea').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
+ const seen=new Set(),a=[],b=[]
+ for(const r of lib.rows){
+  const t=r.typ==='note'?r.t:r.c
+  if(!terms.some(w=>t.toLowerCase().includes(w)))continue
+  ;(seen.has(r.d)?b:a).push(r);seen.add(r.d)
+ }
+ $('traces').innerHTML='<p class=tiny>'+seen.size+' 份材料，共 '+(a.length+b.length)+' 条。优先每份展示一条。修改日期不代表阅读时间。</p>'+a.concat(b).map(r=>'<label style="display:block;border-top:1px solid #efefe9;padding:7px;cursor:pointer"><input type=checkbox value="'+e(r.k)+'"> <small>'+e(docs.get(r.d).title)+'　'+e(r.m.slice(0,10))+'</small><br>'+e((r.typ==='note'?r.t:r.c).slice(0,420))+'</label>').join('')
+}
+$('trace').onclick=trace
+$('idea').oninput=()=>{$('traces').innerHTML=''}
+$('idea').onkeydown=ev=>{if(ev.key==='Enter')trace()}
+$('gather').onclick=()=>{
+ const rows=[...$('traces').querySelectorAll('input:checked')].map(v=>byId.get(v.value))
+ if(!rows.length)return say('请先回看并勾选至少一条评注')
+ const n=blank([...new Set(rows.flatMap(r=>topics(docs.get(r.d))))].join('，'))
+ n.title=$('idea').value+'：我反复追问的是什么？'
+ n.body='我现在想问的问题\n\n这些笔记的共同处\n\n仍有分歧或例外的地方\n\n暂时的判断（可以留空）\n\n下次想核实的原文\n'
+ n.refs=rows.map(snapshot);book.notes.push(n);edit=book.notes.length-1;changeNote();sync()
+ $('question').scrollIntoView({block:'center'});$('question').focus();say('已创建独立议题，原笔记保留')
+}
+async function share(withdraw){
+ const n=book.notes[edit]
+ if(!withdraw&&!n.title.trim())return say('请给议题命名')
+ if(!confirm(withdraw?'撤下这条笔记的共享副本？已有对话不受影响。':'将当前标题、主题、正文、引用编号和说明保存到本地助手共用区？不含聊天记录。后续修改需要再次发布。'))return
+ if(!n.sharedId)n.sharedId=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,'0')).join('')
+ sync()
+ try{
+ const res=await (await post({action:'publish',space:lib.space,id:n.sharedId,withdraw,title:n.title,topic:n.topic,body:n.body,refs:n.refs.map(r=>({key:r.key,remark:r.remark}))})).json()
+ if(!res.ok)throw Error()
+ say(withdraw?'已撤下本地共享副本':'已发布到本地助手共用区')
+ }catch{say('未能共享，请检查服务与文献库')}
+}
+$('publish').onclick=()=>share(false);$('withdraw').onclick=()=>share(true)

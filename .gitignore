@@ -1,0 +1,13 @@
+# Default deny: keep private exports and local helpers out of Git.
+*
+!/.gitignore
+!/README.md
+!/build.py
+!/shiye.py
+!/chat.py
+!/dialog.txt
+!/threads.txt
+!/界面模板.html
+!/test_shiye.py
+!/演示.html
+!/打开拾页.bat

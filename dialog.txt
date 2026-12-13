@@ -1,0 +1,67 @@
+<hr><h3>与批注对话 <small>本机 Ollama</small></h3>
+<div class=bar><button id=models>刷新模型</button><small id=state></small></div>
+<select id=llm aria-label="本地模型"></select>
+<div id=history style="max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere"></div>
+<select id=scope aria-label="证据范围"><option value=note>本议题引用</option><option value=topic>当前主题</option><option value=all>跨主题检索</option></select>
+<input id=kw placeholder="检索词，如 效率 闲暇（空格分隔）">
+<textarea id=ask placeholder="这几条评注是否存在相反的判断？" style="min-height:72px"></textarea>
+<button id=preview>① 预览证据</button><div id=evidence></div>
+<div class=bar><button class=solid id=send disabled>② 发送</button><button id=stop disabled>停止</button></div>
+<small>最多 6 条，每条截取部分原文和评注。仅发送所选片段、问题及本议题最近三轮对话摘要片段。回答需回查，点出处可定位。对话版与离线版通过 JSON 备份互通。</small>
+<!--JS-->
+let prepared=[],ctrl=null
+function pick(){
+ const ks=$('kw').value.toLowerCase().split(/\s+/).filter(Boolean),scope=$('scope').value
+ let set=scope==='note'?book.notes[edit].refs.map(x=>({...x})):lib.rows.filter(r=>scope==='all'||!topic||topics(docs.get(r.d)).includes(topic)).map(snapshot)
+ if(!ks.length&&scope!=='note')return []
+ const score=x=>ks.reduce((n,k)=>n+Number(x.title.toLowerCase().includes(k))+2*Number(x.text.toLowerCase().includes(k))+4*Number(x.comment.toLowerCase().includes(k)),0)
+ return set.map(x=>[x,score(x)]).filter(x=>!ks.length||x[1]).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([x])=>{
+ const cut=(v,n)=>{const i=ks.map(k=>v.toLowerCase().indexOf(k)).find(i=>i>=0)||0;return v.slice(Math.max(0,i-65),Math.max(0,i-65)+n)}
+ return {key:x.key,出处:x.title.slice(0,220),原文或笔记:cut(x.text,360),个人评注:cut(x.comment,240),引用说明:x.remark.slice(0,100)}
+ })
+}
+function clearPreview(){prepared=[];$('evidence').innerHTML='';$('send').disabled=true}
+function paintChat(){
+ clearPreview()
+ $('history').innerHTML=(book.notes[edit].chat||[]).map((h,i)=>'<h3>'+e(h.q)+'</h3><p>'+e(h.a)+'</p>'+h.refs.map((r,j)=>'<button data-jump="'+e(r.key)+'">['+(j+1)+'] '+e(r.出处)+'</button>').join('')+'<button data-adopt="'+i+'">写入笔记</button>').join('')
+ $('history').scrollTop=$('history').scrollHeight
+}
+$('history').onclick=ev=>{
+ const a=ev.target.dataset
+ if(a.adopt!==undefined){const h=book.notes[edit].chat[a.adopt];$('thought').value+='\n\nAI 讨论（待核实） '+h.q+'\n'+h.a+'\n'+h.refs.map((r,i)=>'['+(i+1)+'] '+r.出处).join('\n');$('thought').oninput()}
+ if(a.jump){const r=byId.get(a.jump);if(!r)return say('当前库找不到此批注');const refs=book.notes[edit].refs;refs.push({key:r.k});try{jump(refs.length-1)}finally{refs.pop()}}
+}
+$('preview').onclick=()=>{
+ prepared=pick()
+ $('evidence').innerHTML=prepared.map((r,i)=>'<details><summary><input style="width:auto" type=checkbox checked> ['+(i+1)+'] '+e(r.出处)+'</summary><p>'+e(r.原文或笔记)+'</p><p>'+e(r.个人评注)+'</p>'+e(r.引用说明)+'</details>').join('')||'请先引入材料，或切换到主题检索并填写关键词。'
+ $('send').disabled=!prepared.length||!!ctrl
+}
+$('scope').onchange=$('kw').oninput=clearPreview
+document.addEventListener('click',ev=>{const v=ev.target.closest('button')?.dataset;if(v&&(v.topic!==undefined||v.cite||v.remove!==undefined))clearPreview()})
+const post=(v,signal)=>fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(v),signal})
+$('models').onclick=async()=>{
+ try{const res=await (await post({action:'list'})).json()
+ $('llm').innerHTML=(res.models||[]).map(x=>'<option>'+e(x)+'</option>').join('')
+ $('state').textContent=res.error||($('llm').value?'已连接':'未发现本地模型')
+ }catch{$('state').textContent='请重启对话版'}}
+$('stop').onclick=()=>ctrl?.abort()
+$('send').onclick=async()=>{
+ const n=book.notes[edit],q=$('ask').value.trim(),model=$('llm').value,refs=prepared.filter((r,i)=>$('evidence').querySelectorAll('input')[i].checked)
+ if(!q||!model||!refs.length||ctrl)return say('请检查问题、模型和证据')
+ ctrl=new AbortController();$('send').disabled=true;$('stop').disabled=false;$('state').textContent='生成中'
+ const p=document.createElement('p');$('history').append(p)
+ let a='',done=false
+ try{
+ const res=await post({q,model,refs:refs.map((r,i)=>({...r,编号:i+1})),history:(n.chat||[]).slice(-3).map(h=>({q:h.q.slice(0,500),a:h.a.slice(0,700)}))},ctrl.signal)
+ const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();let buf=''
+ while(true){const t=await reader.read();if(t.done)break;buf+=t.value;const lines=buf.split('\n');buf=lines.pop()
+ for(const line of lines){const v=JSON.parse(line);if(v.error)throw Error(v.error);done=done||v.done;a+=v.text||''}
+ p.textContent=a;$('history').scrollTop=$('history').scrollHeight}
+ if(!done||!a.trim())throw Error()
+ if([...a.matchAll(/\[(\d+)\]/g)].some(m=>!refs[+m[1]-1]))a+='\n注意：存在越界的材料编号，请核实。'
+ ;(n.chat??=[]).push({q,a,refs});sync();$('state').textContent='已完成'
+ if(n===book.notes[edit])$('ask').value=''
+ }catch(err){$('state').textContent=ctrl.signal.aborted?'已停止':'生成失败，请检查模型和服务'}
+ finally{ctrl=null;$('stop').disabled=true;paintChat()}
+}
+$('models').onclick()
